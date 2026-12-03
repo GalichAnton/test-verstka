@@ -5,126 +5,289 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Проверка DOM и свойств браузера</title>
   <style>
-    body { font: 1rem/1.5 system-ui, sans-serif; max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem; }
-    h1 { line-height: 1.2; }
-    button { font: inherit; padding: .5rem .85rem; }
-    pre { padding: 1rem; background: #f1f3f5; color: #17212b; white-space: pre-wrap; overflow-wrap: anywhere; }
+    body { font: 1rem/1.5 system-ui, sans-serif; max-width: 58rem; margin: 2rem auto; padding: 0 1rem; }
+    h1, h2 { line-height: 1.2; }
+    fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; border: 1px solid #c9cdd2; }
+    button, select, input { font: inherit; padding: .25rem .5rem; }
+    input { max-width: 11rem; }
+    a[aria-current] { color: inherit; font-weight: bold; }
+    pre { padding: .8rem 1rem; background: #f1f3f5; color: #17212b; white-space: pre-wrap; overflow-wrap: anywhere; }
     summary { cursor: pointer; }
+    iframe { display: block; width: 100%; max-width: 24rem; height: 3.75rem; margin: .5rem 0; border: 1px solid #c9cdd2; }
   </style>
-</head>
-<body>
-  <main>
-    <h1>Проверка DOM и свойств браузера</h1>
-    <p>Наблюдение начинается при загрузке и длится 90 секунд. Нажмите кнопку,
-      чтобы отметить действие на странице.</p>
-    <button type="button">Отметить действие</button>
-    <pre data-report>Подготовка замера…</pre>
-    <details>
-      <summary>Имена свойств и элементы на момент загрузки</summary>
-      <pre data-baseline></pre>
-    </details>
-  </main>
   <script>
     (() => {
       const duration = 90_000;
-      const detailLimit = 50;
-      const report = document.querySelector('[data-report]');
-      const baseline = document.querySelector('[data-baseline]');
-      const button = document.querySelector('button');
-      const objects = [
-        ['window', window],
-        ['document', document],
-        ['navigator', navigator],
-      ].map(([label, target]) => {
-        const names = Object.getOwnPropertyNames(target);
-        return { label, target, initial: new Set(names), added: new Set() };
-      });
-
-      const initialElements = Array.from(document.querySelectorAll('*'), describeElement);
-      baseline.textContent = [
-        'DOM',
-        initialElements.join('\n'),
-        ...objects.map(({ label, initial }) => label + '\n' + Array.from(initial).sort().join(', ')),
-      ].join('\n\n');
-
+      const sampleInterval = 250;
+      const logLimit = 100;
+      const eventTypes = ['pointerdown', 'pointerup', 'click', 'focus', 'keydown', 'input', 'change'];
+      const markerNames = ['nativeDropdownRegistry', '__aiNativeDropdownShadowHooks'];
       const started = performance.now();
-      const changes = new Map();
-      let totalChanges = 0;
-      let markedAt = null;
 
-      const observer = new MutationObserver(recordChanges);
-      observer.observe(document, { subtree: true, childList: true, attributes: true });
+      const globalSamples = [
+        ['window', window], ['document', document], ['navigator', navigator],
+      ].map(([label, target]) => ({
+        label,
+        target,
+        initial: new Set(Object.getOwnPropertyNames(target)),
+        added: new Map(),
+      }));
 
-      button.addEventListener('click', () => {
-        markedAt ??= elapsedSeconds();
-        render();
+      const seenRoots = new Map();
+      const allowedControls = new WeakMap();
+      const seenEvents = new WeakSet();
+      const reportDetails = new WeakSet();
+      const startupRecords = [];
+      const mutationLog = [];
+      const inputLog = [];
+      const counts = { added: 0, removed: 0, attributes: 0 };
+      let inputCount = 0;
+      let firstInputClick = null;
+      let ui;
+
+      const observer = new MutationObserver(records => {
+        if (ui) recordMutations(records);
+        else startupRecords.push(...records);
       });
+      observeRoot(document, 'DOM');
+      document.addEventListener('DOMContentLoaded', activate, { once: true });
 
-      const timer = setInterval(() => {
-        const done = performance.now() - started >= duration;
-        if (done) {
-          recordChanges(observer.takeRecords());
-          observer.disconnect();
-          clearInterval(timer);
+      function elapsed() {
+        return Math.round(performance.now() - started);
+      }
+
+      function activate() {
+        const template = document.querySelector('[data-probe-template]');
+        const initialElements = Array.from(document.querySelectorAll('*'), describeElement);
+        const fragment = template.content.cloneNode(true);
+        ui = fragment.querySelector('main');
+        const report = ui.querySelector('[data-report]');
+        const mutations = ui.querySelector('[data-mutations]');
+        const inputs = ui.querySelector('[data-inputs]');
+        const baseline = ui.querySelector('[data-baseline]');
+        for (const details of ui.querySelectorAll('details')) reportDetails.add(details);
+        const select = ui.querySelector('select');
+        const input = ui.querySelector('input');
+        const click = ui.querySelector('[data-click]');
+        allowedControls.set(click, 'кнопка');
+        allowedControls.set(select, 'список');
+        allowedControls.set(input, 'поле ввода');
+
+        const shadow = ui.querySelector('[data-shadow]').attachShadow({ mode: 'open' });
+        const shadowButton = document.createElement('button');
+        shadowButton.textContent = 'Кнопка в Shadow DOM';
+        shadow.append(shadowButton);
+        allowedControls.set(shadowButton, 'кнопка в Shadow DOM');
+
+        // Parser additions and our own insertion are expected. External additions remain in the log.
+        const scaffolding = new Set([document.body, template, ui]);
+        const scenario = new URLSearchParams(location.search).get('scenario');
+        const selected = ui.querySelectorAll('nav a');
+        let current = selected[0];
+        for (const link of selected) {
+          if (link.dataset.scenario === scenario) current = link;
         }
-        for (const { target, initial, added } of objects) {
+        current.setAttribute('aria-current', 'page');
+        ui.querySelector('[data-instructions]').textContent = current.dataset.instructions;
+        baseline.textContent = [
+          'DOM при запуске интерфейса',
+          initialElements.join('\n'),
+          ...globalSamples.map(({ label, initial }) => label + '\n' + Array.from(initial).sort().join(', ')),
+        ].join('\n\n');
+
+        document.body.append(fragment);
+        recordMutations([...startupRecords, ...observer.takeRecords()], scaffolding);
+        startupRecords.length = 0;
+        observeRoot(shadow, 'Shadow DOM');
+        discoverRoots();
+
+        const timer = setInterval(() => {
+          sampleGlobals();
+          discoverRoots();
+          const done = elapsed() >= duration;
+          if (done) {
+            recordMutations(observer.takeRecords());
+            observer.disconnect();
+            for (const root of seenRoots.keys()) {
+              for (const type of eventTypes) root.removeEventListener(type, recordInput, true);
+              root.removeEventListener('load', onFrameLoad, true);
+            }
+            clearInterval(timer);
+          }
+          render(done);
+        }, sampleInterval);
+        sampleGlobals();
+        render();
+
+        function render(done = false) {
+          const seconds = Math.min(Math.floor(elapsed() / 1000), duration / 1000);
+          report.textContent = [
+            (done ? 'Завершено' : 'Идёт замер') + ' · ' + seconds + ' из ' + duration / 1000 + ' с',
+            'Сценарий: ' + current.textContent,
+            'Первый клик по кнопке: ' + (firstInputClick === null ? 'нет' : formatTime(firstInputClick)),
+            'DOM: +' + counts.added + ', −' + counts.removed + ', атрибуты ' + counts.attributes,
+            ...globalSamples.map(({ label, added }) => label + ' — новые имена: ' + formatNames(added)),
+            'Из первого прогона: ' + markerNames.map(markerStatus).join(', '),
+            'События ввода: ' + inputCount,
+          ].join('\n');
+          mutations.textContent = formatLog(mutationLog, counts.added + counts.removed + counts.attributes);
+          inputs.textContent = formatLog(inputLog, inputCount);
+        }
+      }
+
+      function sampleGlobals() {
+        const time = elapsed();
+        for (const { target, initial, added } of globalSamples) {
           for (const name of Object.getOwnPropertyNames(target)) {
-            if (!initial.has(name)) added.add(name);
+            if (!initial.has(name) && !added.has(name)) added.set(name, time);
           }
         }
-        render(done);
-        if (done) button.disabled = true;
-      }, 500);
+      }
 
-      render();
+      function markerStatus(name) {
+        const sample = globalSamples[0];
+        if (sample.initial.has(name)) return name + ' — при старте';
+        return name + (sample.added.has(name) ? ' — ' + formatTime(sample.added.get(name)) : ' — нет');
+      }
 
-      function elapsedSeconds() {
-        return Math.min(Math.floor((performance.now() - started) / 1000), duration / 1000);
+      function formatNames(names) {
+        const result = Array.from(names, ([name, time]) => name + ' (' + formatTime(time) + ')').slice(0, logLimit);
+        if (names.size > result.length) result.push('ещё ' + (names.size - result.length));
+        return result.join(', ') || 'нет';
+      }
+
+      function formatTime(ms) {
+        return (ms / 1000).toFixed(3) + ' с';
+      }
+
+      function formatLog(log, count) {
+        return log.concat(count > log.length ? ['Осталось за пределами списка: ' + (count - log.length)] : [])
+          .join('\n') || 'Нет событий';
       }
 
       function describeElement(element) {
-        const attributes = element.getAttributeNames().sort();
-        return attributes.length ? element.localName + ' @' + attributes.join(' @') : element.localName;
+        const attributes = element.getAttributeNames();
+        return element.localName + (attributes.length ? ' @' + attributes.sort().join(' @') : '');
       }
 
-      function addChange(description) {
-        totalChanges++;
-        if (changes.has(description) || changes.size < detailLimit) {
-          changes.set(description, (changes.get(description) ?? 0) + 1);
+      function observeRoot(root, label) {
+        if (seenRoots.has(root)) return;
+        seenRoots.set(root, label);
+        observer.observe(root, { subtree: true, childList: true, attributes: true });
+        for (const type of eventTypes) root.addEventListener(type, recordInput, true);
+        root.addEventListener('load', onFrameLoad, true);
+      }
+
+      function onFrameLoad(event) {
+        if (event.target.localName === 'iframe') watchFrame(event.target);
+      }
+
+      function watchFrame(frame) {
+        const child = frame.contentDocument;
+        if (!child || child.readyState !== 'complete' || seenRoots.has(child)) return;
+        observeRoot(child, 'iframe');
+        const button = child.querySelector('[data-frame-button]');
+        if (button && frame.hasAttribute('data-probe-frame')) {
+          allowedControls.set(button, 'кнопка в iframe');
         }
       }
 
-      function recordChanges(records) {
+      function discoverRoots() {
+        for (const [root, label] of seenRoots) {
+          for (const node of root.querySelectorAll('*')) {
+            if (node.shadowRoot) {
+              observeRoot(node.shadowRoot, label.includes('iframe') ? 'Shadow DOM в iframe' : 'Shadow DOM');
+            }
+            if (node.localName === 'iframe') watchFrame(node);
+          }
+        }
+      }
+
+      function recordMutations(records, scaffolding) {
         for (const record of records) {
+          const scope = seenRoots.get(record.target.getRootNode()) ?? 'DOM';
           if (record.type === 'attributes') {
-            if (record.attributeName === 'open' && record.target === baseline.parentElement) continue;
-            addChange(record.target.localName + ' @' + record.attributeName);
+            if (record.attributeName === 'open' && reportDetails.has(record.target)) continue;
+            addMutation('attributes', scope, record.target.localName + ' @' + record.attributeName);
             continue;
           }
           for (const node of record.addedNodes) {
+            if (node.nodeType === Node.ELEMENT_NODE && !scaffolding?.has(node)) {
+              addMutation('added', scope, '+' + describeElement(node));
+            }
+          }
+          for (const node of record.removedNodes) {
             if (node.nodeType === Node.ELEMENT_NODE) {
-              addChange('+' + describeElement(node) + ' в ' + (record.target.localName ?? 'document'));
+              addMutation('removed', scope, '−' + describeElement(node));
             }
           }
         }
       }
 
-      function listNames(names) {
-        const listed = Array.from(names).slice(0, detailLimit);
-        if (names.size > listed.length) listed.push('остальные: ' + (names.size - listed.length));
-        return listed.join(', ') || 'нет';
+      function addMutation(kind, scope, description) {
+        counts[kind]++;
+        if (mutationLog.length < logLimit) {
+          mutationLog.push(formatTime(elapsed()) + ' · ' + scope + ' · ' + description);
+        }
       }
 
-      function render(done = false) {
-        const details = Array.from(changes, ([description, count]) => description + ' × ' + count);
-        report.textContent = [
-          (done ? 'Завершено' : 'Идёт замер') + ' · ' + elapsedSeconds() + ' из ' + duration / 1000 + ' с',
-          'Действие: ' + (markedAt === null ? 'не отмечено' : 'на ' + markedAt + '-й секунде'),
-          'DOM: ' + totalChanges + (details.length ? ' (' + details.join(', ') + ')' : ''),
-          ...objects.map(({ label, added }) => label + ' — новые имена: ' + listNames(added)),
-        ].join('\n');
+      function recordInput(event) {
+        const target = event.composedPath()[0];
+        const control = allowedControls.get(target);
+        if (!control || seenEvents.has(event)) return;
+        seenEvents.add(event);
+        const time = elapsed();
+        if (event.type === 'click' && control === 'кнопка') firstInputClick ??= time;
+        inputCount++;
+        if (inputLog.length < logLimit) {
+          inputLog.push(formatTime(time) + ' · ' + control + ' · ' + event.type + ' · isTrusted=' + event.isTrusted);
+        }
       }
     })();
   </script>
+</head>
+<body>
+  <template data-probe-template>
+    <main>
+      <h1>Проверка DOM и свойств браузера</h1>
+      <nav aria-label="Сценарии">
+        <a href="?scenario=click" data-scenario="click" data-instructions="Нажмите «Отметить действие» один раз.">Клик</a> ·
+        <a href="?scenario=idle" data-scenario="idle" data-instructions="Оставьте страницу открытой и дождитесь конца замера.">Без действий</a> ·
+        <a href="?scenario=controls" data-scenario="controls" data-instructions="Выберите «Янтарь», введите слово «тест» и нажмите Tab. Затем нажмите кнопки в Shadow DOM и iframe.">Список и ввод</a>
+      </nav>
+      <p data-instructions></p>
+      <fieldset>
+        <legend>Действия на странице</legend>
+        <button type="button" data-click>Отметить действие</button>
+        <label>Список
+          <select>
+            <option>Выберите цвет</option>
+            <option>Янтарь</option>
+            <option>Индиго</option>
+          </select>
+        </label>
+        <label>Тестовый ввод <input type="text" autocomplete="off"></label>
+      </fieldset>
+      <h2>Результат замера</h2>
+      <pre data-report></pre>
+      <details>
+        <summary>Изменения DOM</summary>
+        <pre data-mutations></pre>
+      </details>
+      <details>
+        <summary>События ввода</summary>
+        <pre data-inputs></pre>
+      </details>
+      <details>
+        <summary>Имена свойств и состав DOM при старте</summary>
+        <pre data-baseline></pre>
+      </details>
+      <h2>Shadow DOM и iframe</h2>
+      <div data-shadow></div>
+      <iframe data-probe-frame title="Тестовый iframe"
+        srcdoc="<!doctype html><html lang='ru'><meta charset='utf-8'><button type='button' data-frame-button>Кнопка в iframe</button>">
+      </iframe>
+    </main>
+  </template>
 </body>
 </html>
