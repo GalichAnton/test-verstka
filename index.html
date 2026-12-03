@@ -12,8 +12,11 @@
     input { max-width: 11rem; }
     a[aria-current] { color: inherit; font-weight: bold; }
     pre { padding: .8rem 1rem; background: #f1f3f5; color: #17212b; white-space: pre-wrap; overflow-wrap: anywhere; }
-    summary { cursor: pointer; }
     iframe { display: block; width: 100%; max-width: 24rem; height: 3.75rem; margin: .5rem 0; border: 1px solid #c9cdd2; }
+    .logs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1rem; }
+    .logs section { min-width: 0; }
+    .logs pre, [data-baseline] { max-height: 28rem; overflow: auto; }
+    [data-baseline] { max-height: 10rem; }
   </style>
   <script>
     (() => {
@@ -36,7 +39,6 @@
       const seenRoots = new Map();
       const allowedControls = new WeakMap();
       const seenEvents = new WeakSet();
-      const reportDetails = new WeakSet();
       const startupRecords = [];
       const mutationLog = [];
       const inputLog = [];
@@ -65,7 +67,6 @@
         const mutations = ui.querySelector('[data-mutations]');
         const inputs = ui.querySelector('[data-inputs]');
         const baseline = ui.querySelector('[data-baseline]');
-        for (const details of ui.querySelectorAll('details')) reportDetails.add(details);
         const select = ui.querySelector('select');
         const input = ui.querySelector('input');
         const click = ui.querySelector('[data-click]');
@@ -209,7 +210,6 @@
         for (const record of records) {
           const scope = seenRoots.get(record.target.getRootNode()) ?? 'DOM';
           if (record.type === 'attributes') {
-            if (record.attributeName === 'open' && reportDetails.has(record.target)) continue;
             addMutation('attributes', scope, record.target.localName + ' @' + record.attributeName);
             continue;
           }
@@ -272,23 +272,23 @@
       </fieldset>
       <h2>Результат замера</h2>
       <pre data-report></pre>
-      <details>
-        <summary>Изменения DOM</summary>
-        <pre data-mutations></pre>
-      </details>
-      <details>
-        <summary>События ввода</summary>
-        <pre data-inputs></pre>
-      </details>
-      <details>
-        <summary>Имена свойств и состав DOM при старте</summary>
-        <pre data-baseline></pre>
-      </details>
       <h2>Shadow DOM и iframe</h2>
       <div data-shadow></div>
       <iframe data-probe-frame title="Тестовый iframe"
         srcdoc="<!doctype html><html lang='ru'><meta charset='utf-8'><button type='button' data-frame-button>Кнопка в iframe</button>">
       </iframe>
+      <div class="logs">
+        <section>
+          <h2>Изменения DOM</h2>
+          <pre data-mutations></pre>
+        </section>
+        <section>
+          <h2>События ввода</h2>
+          <pre data-inputs></pre>
+        </section>
+      </div>
+      <h2>Имена свойств и состав DOM при старте</h2>
+      <pre data-baseline></pre>
     </main>
   </template>
 </body>
