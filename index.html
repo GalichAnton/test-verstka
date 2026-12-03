@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Проверка DOM и свойств браузера</title>
+  <style>
+    body { font: 1rem/1.5 system-ui, sans-serif; max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem; }
+    h1 { line-height: 1.2; }
+    button { font: inherit; padding: .5rem .85rem; }
+    pre { padding: 1rem; background: #f1f3f5; color: #17212b; white-space: pre-wrap; overflow-wrap: anywhere; }
+    summary { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Проверка DOM и свойств браузера</h1>
+    <p>Наблюдение начинается при загрузке и длится 90 секунд. Нажмите кнопку,
+      чтобы отметить действие на странице.</p>
+    <button type="button">Отметить действие</button>
+    <pre data-report>Подготовка замера…</pre>
+    <details>
+      <summary>Имена свойств и элементы на момент загрузки</summary>
+      <pre data-baseline></pre>
+    </details>
+  </main>
+  <script>
+    (() => {
+      const duration = 90_000;
+      const detailLimit = 50;
+      const report = document.querySelector('[data-report]');
+      const baseline = document.querySelector('[data-baseline]');
+      const button = document.querySelector('button');
+      const objects = [
+        ['window', window],
+        ['document', document],
+        ['navigator', navigator],
+      ].map(([label, target]) => {
+        const names = Object.getOwnPropertyNames(target);
+        return { label, target, initial: new Set(names), added: new Set() };
+      });
+
+      const initialElements = Array.from(document.querySelectorAll('*'), describeElement);
+      baseline.textContent = [
+        'DOM',
+        initialElements.join('\n'),
+        ...objects.map(({ label, initial }) => label + '\n' + Array.from(initial).sort().join(', ')),
+      ].join('\n\n');
+
+      const started = performance.now();
+      const changes = new Map();
+      let totalChanges = 0;
+      let markedAt = null;
+
+      const observer = new MutationObserver(recordChanges);
+      observer.observe(document, { subtree: true, childList: true, attributes: true });
+
+      button.addEventListener('click', () => {
+        markedAt ??= elapsedSeconds();
+        render();
+      });
+
+      const timer = setInterval(() => {
+        const done = performance.now() - started >= duration;
+        if (done) {
+          recordChanges(observer.takeRecords());
+          observer.disconnect();
+          clearInterval(timer);
+        }
+        for (const { target, initial, added } of objects) {
+          for (const name of Object.getOwnPropertyNames(target)) {
+            if (!initial.has(name)) added.add(name);
+          }
+        }
+        render(done);
+        if (done) button.disabled = true;
+      }, 500);
+
+      render();
+
+      function elapsedSeconds() {
+        return Math.min(Math.floor((performance.now() - started) / 1000), duration / 1000);
+      }
+
+      function describeElement(element) {
+        const attributes = element.getAttributeNames().sort();
+        return attributes.length ? element.localName + ' @' + attributes.join(' @') : element.localName;
+      }
+
+      function addChange(description) {
+        totalChanges++;
+        if (changes.has(description) || changes.size < detailLimit) {
+          changes.set(description, (changes.get(description) ?? 0) + 1);
+        }
+      }
+
+      function recordChanges(records) {
+        for (const record of records) {
+          if (record.type === 'attributes') {
+            if (record.attributeName === 'open' && record.target === baseline.parentElement) continue;
+            addChange(record.target.localName + ' @' + record.attributeName);
+            continue;
+          }
+          for (const node of record.addedNodes) {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+              addChange('+' + describeElement(node) + ' в ' + (record.target.localName ?? 'document'));
+            }
+          }
+        }
+      }
+
+      function listNames(names) {
+        const listed = Array.from(names).slice(0, detailLimit);
+        if (names.size > listed.length) listed.push('остальные: ' + (names.size - listed.length));
+        return listed.join(', ') || 'нет';
+      }
+
+      function render(done = false) {
+        const details = Array.from(changes, ([description, count]) => description + ' × ' + count);
+        report.textContent = [
+          (done ? 'Завершено' : 'Идёт замер') + ' · ' + elapsedSeconds() + ' из ' + duration / 1000 + ' с',
+          'Действие: ' + (markedAt === null ? 'не отмечено' : 'на ' + markedAt + '-й секунде'),
+          'DOM: ' + totalChanges + (details.length ? ' (' + details.join(', ') + ')' : ''),
+          ...objects.map(({ label, added }) => label + ' — новые имена: ' + listNames(added)),
+        ].join('\n');
+      }
+    })();
+  </script>
+</body>
+</html>
