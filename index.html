@@ -88,7 +88,7 @@
           if (link.dataset.scenario === scenario) current = link;
         }
         current.setAttribute('aria-current', 'page');
-        ui.querySelector('[data-instructions]').textContent = current.dataset.instructions;
+        ui.querySelector('p[data-instructions]').textContent = current.dataset.instructions;
         baseline.textContent = [
           'DOM при запуске интерфейса',
           initialElements.join('\n'),
@@ -139,6 +139,8 @@
         const time = elapsed();
         for (const { target, initial, added } of globalSamples) {
           for (const name of Object.getOwnPropertyNames(target)) {
+            // Frame indexes belong to the browser's built-in window collection.
+            if (target === window && /^(0|[1-9]\d*)$/.test(name) && Number(name) < window.length) continue;
             if (!initial.has(name) && !added.has(name)) added.set(name, time);
           }
         }
