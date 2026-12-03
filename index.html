@@ -39,10 +39,12 @@
       const seenRoots = new Map();
       const allowedControls = new WeakMap();
       const seenEvents = new WeakSet();
+      const mutationIds = new WeakMap();
       const startupRecords = [];
       const mutationLog = [];
       const inputLog = [];
       const counts = { added: 0, removed: 0, attributes: 0 };
+      let nextElementId = 0;
       let inputCount = 0;
       let firstInputClick = null;
       let ui;
@@ -173,6 +175,15 @@
         return element.localName + (attributes.length ? ' @' + attributes.sort().join(' @') : '');
       }
 
+      function mutationLabel(element) {
+        if (!mutationIds.has(element)) mutationIds.set(element, ++nextElementId);
+        return element.localName + ' [' + mutationIds.get(element) + ']';
+      }
+
+      function formatAttribute(name, value) {
+        return '@' + name + (value === null ? ' (удалён)' : '=' + JSON.stringify(value));
+      }
+
       function observeRoot(root, label) {
         if (seenRoots.has(root)) return;
         seenRoots.set(root, label);
@@ -210,17 +221,21 @@
         for (const record of records) {
           const scope = seenRoots.get(record.target.getRootNode()) ?? 'DOM';
           if (record.type === 'attributes') {
-            addMutation('attributes', scope, record.target.localName + ' @' + record.attributeName);
+            const attribute = record.target.getAttributeNodeNS(record.attributeNamespace, record.attributeName);
+            const name = attribute?.name ?? record.attributeName;
+            addMutation('attributes', scope, mutationLabel(record.target) + ' ' + formatAttribute(name, attribute?.value ?? null));
             continue;
           }
           for (const node of record.addedNodes) {
             if (node.nodeType === Node.ELEMENT_NODE && !scaffolding?.has(node)) {
-              addMutation('added', scope, '+' + describeElement(node));
+              const attributes = node.getAttributeNames().sort()
+                .map(name => formatAttribute(name, node.getAttribute(name)));
+              addMutation('added', scope, ['+' + mutationLabel(node), ...attributes].join(' '));
             }
           }
           for (const node of record.removedNodes) {
             if (node.nodeType === Node.ELEMENT_NODE) {
-              addMutation('removed', scope, '−' + describeElement(node));
+              addMutation('removed', scope, '−' + mutationLabel(node));
             }
           }
         }
@@ -280,6 +295,7 @@
       <div class="logs">
         <section>
           <h2>Изменения DOM</h2>
+          <p>Значения атрибутов в момент обработки события. Номер в скобках связывает записи одного элемента.</p>
           <pre data-mutations></pre>
         </section>
         <section>
